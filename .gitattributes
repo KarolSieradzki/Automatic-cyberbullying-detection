@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+trained_model/** filter=lfs diff=lfs merge=lfs -text
+trained_model_task2/** filter=lfs diff=lfs merge=lfs -text
