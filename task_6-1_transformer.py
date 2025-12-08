@@ -25,6 +25,7 @@ TEST_TAGS = TEST_DIR / "test_set_clean_only_tags.txt"
 
 OUTPUT_FILE = Path("output/task_6-1_bert_predictions.txt")
 MODEL_NAME = "allegro/herbert-base-cased"
+TRAINED_MODEL_DIR = Path("./trained_model")
 
 # Wykrywanie urządzenia (GPU/CPU)
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -78,6 +79,16 @@ def load_text_data(path):
         sys.exit(f"Błąd: Nie znaleziono pliku {path}")
     return path.read_text(encoding="utf-8").splitlines()
 
+def model_exists(model_dir):
+    """Sprawdza czy w katalogu istnieje wytrenowany model"""
+    model_dir = Path(model_dir)
+    # Sprawdzamy czy istnieją kluczowe pliki modelu
+    config_file = model_dir / "config.json"
+    model_file = model_dir / "pytorch_model.bin"
+    model_file_safetensors = model_dir / "model.safetensors"
+    
+    return model_dir.exists() and config_file.exists() and (model_file.exists() or model_file_safetensors.exists())
+
 def main():
     # 1. Wczytanie danych
     print("--- 1. Wczytywanie danych ---")
@@ -97,71 +108,99 @@ def main():
     print(f"Liczebność: Neutralne={neg_count}, Szkodliwe={pos_count}")
     print(f"Obliczone wagi: {class_weights}")
 
-    # 2. Tokenizacja (HerBERT)
-    print(f"--- 2. Tokenizacja ({MODEL_NAME}) ---")
-    # AutoTokenizer sam rozpozna, że to HerbertTokenizerFast
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-    
-    train_encodings = tokenizer(train_texts, truncation=True, padding=True, max_length=128)
-    train_dataset = HateSpeechDataset(train_encodings, train_labels)
+    # 2. Sprawdzenie czy model już istnieje
+    if model_exists(TRAINED_MODEL_DIR):
+        print(f"\n--- Model znaleziony w {TRAINED_MODEL_DIR} - ładowanie ---")
+        tokenizer = AutoTokenizer.from_pretrained(TRAINED_MODEL_DIR)
+        model = AutoModelForSequenceClassification.from_pretrained(TRAINED_MODEL_DIR)
+        model.to(device)
+        print("Model załadowany pomyślnie!")
+    else:
+        print(f"\n--- Brak modelu w {TRAINED_MODEL_DIR} - rozpoczynam trening ---")
+        
+        # 2a. Tokenizacja (HerBERT)
+        print(f"--- 2. Tokenizacja ({MODEL_NAME}) ---")
+        tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+        
+        train_encodings = tokenizer(train_texts, truncation=True, padding=True, max_length=128)
+        train_dataset = HateSpeechDataset(train_encodings, train_labels)
 
-    # 3. Model
-    model = AutoModelForSequenceClassification.from_pretrained(MODEL_NAME, num_labels=2)
-    model.to(device)
+        # 3. Model
+        model = AutoModelForSequenceClassification.from_pretrained(MODEL_NAME, num_labels=2)
+        model.to(device)
 
-    # 4. Konfiguracja treningu
-    training_args = TrainingArguments(
-    output_dir='./results',
-    num_train_epochs=3,
-    
-    # BATCH SIZE - kluczowe dla szybkości
-    per_device_train_batch_size=32,  # Zwiększ jeśli zmieści się w pamięci
-    gradient_accumulation_steps=2,    # Symuluje batch 64 bez użycia dodatkowej RAM
-    
-    # PRECYZJA - największy boost wydajności
-    fp16=True,                        # Mixed precision - 2x szybszy trening na AMD
-    
-    # OPTYMALIZATOR
-    optim="adamw_torch_fused",        # Szybsza implementacja AdamW
-    learning_rate=3e-3,
-    weight_decay=0.01,
-    
-    # DATALOADER
-    dataloader_num_workers=4,         # Równoległa obsługa danych (dostosuj do CPU)
-    dataloader_pin_memory=True,       # Szybszy transfer CPU->GPU
-    
-    # LOGGING & SAVING
-    logging_dir='./logs',
-    logging_steps=100,                # Rzadziej loguj (mniej overhead)
-    eval_strategy="no",
-    save_strategy="no",
-    
-    # INNE
-    warmup_steps=0,
-    remove_unused_columns=True,       # Domyślnie True, ale upewnij się
-    ddp_find_unused_parameters=False, # Jeśli używasz DDP
-    use_cpu=False
-)
+        # 4. Konfiguracja treningu
+        training_args = TrainingArguments(
+            output_dir='./results',
+            num_train_epochs=3,
+            
+            # BATCH SIZE - kluczowe dla szybkości
+            per_device_train_batch_size=32,
+            gradient_accumulation_steps=2,
+            
+            # PRECYZJA - największy boost wydajności
+            fp16=True,
+            
+            # OPTYMALIZATOR
+            optim="adamw_torch_fused",
+            learning_rate=3e-3,
+            weight_decay=0.01,
+            
+            # DATALOADER
+            dataloader_num_workers=4,
+            dataloader_pin_memory=True,
+            
+            # LOGGING & SAVING
+            logging_dir='./logs',
+            logging_steps=100,
+            eval_strategy="no",
+            save_strategy="no",
+            
+            # INNE
+            warmup_steps=0,
+            remove_unused_columns=True,
+            ddp_find_unused_parameters=False,
+            use_cpu=False
+        )
 
-    # Używamy naszego Custom Trainera z wagami
-    trainer = WeightedTrainer(
-        class_weights=class_weights,
-        model=model,
-        args=training_args,
-        train_dataset=train_dataset,
-        compute_metrics=compute_metrics
-    )
+        # Używamy naszego Custom Trainera z wagami
+        trainer = WeightedTrainer(
+            class_weights=class_weights,
+            model=model,
+            args=training_args,
+            train_dataset=train_dataset,
+            compute_metrics=compute_metrics
+        )
 
-    # 5. Trening
-    print("\n--- 3. Rozpoczynam trening (może to chwilę potrwać) ---")
-    trainer.train()
+        # 5. Trening
+        print("\n--- 3. Rozpoczynam trening (może to chwilę potrwać) ---")
+        trainer.train()
+        
+        # 6. Zapisanie modelu
+        print(f"\n--- 4. Zapisywanie wytrenowanego modelu do {TRAINED_MODEL_DIR} ---")
+        TRAINED_MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        model.save_pretrained(TRAINED_MODEL_DIR)
+        tokenizer.save_pretrained(TRAINED_MODEL_DIR)
+        print("Model zapisany pomyślnie!")
 
-    # 6. Ewaluacja / Predykcja
+    # 7. Ewaluacja / Predykcja
     if TEST_TEXT.exists():
-        print("\n--- 4. Generowanie predykcji ---")
+        print("\n--- Generowanie predykcji ---")
         test_texts = load_text_data(TEST_TEXT)
         test_encodings = tokenizer(test_texts, truncation=True, padding=True, max_length=128)
-        test_dataset = HateSpeechDataset(test_encodings) # Bez etykiet
+        test_dataset = HateSpeechDataset(test_encodings)
+
+        # Tworzymy trainer tylko do predykcji (bez treningu)
+        prediction_args = TrainingArguments(
+            output_dir='./results',
+            per_device_eval_batch_size=32,
+            fp16=True if device.type == 'cuda' else False,
+        )
+        
+        trainer = Trainer(
+            model=model,
+            args=prediction_args
+        )
 
         # Predykcja
         predictions = trainer.predict(test_dataset)

@@ -22,7 +22,7 @@ TEST_TAGS = TEST_DIR / "test_set_clean_only_tags.txt"
 
 OUTPUT_FILE = Path("output/task_6-1_predictions.txt")
 
-USE_LEMMATIZATION = True 
+USE_LEMMATIZATION = False 
 SPACY_MODEL = "pl_core_news_lg"
 
 # --- ZMIANA 1: Lista rdzeni wulgaryzmów i słów obraźliwych ---
